@@ -107,6 +107,8 @@ const sleep = (ms: number) => new Promise((r?: any) => setTimeout(r, ms));
 const PROMPT_UPTAKE_MS = 20_000;
 const PROMPT_ATTEMPTS = 3;
 const PROMPT_RETRY_MS = 4_000;
+/** How many delivery rounds before a run is failed for not taking the brief. */
+const PROMPT_DELIVERY_ROUNDS = 3;
 /** How long a brief that landed keeps an agent busy, at the least: quiet again inside this is a brief that did not land. */
 const PROMPT_SETTLE_MS = 8_000;
 function ts(d: Date) { const p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
@@ -971,6 +973,27 @@ export class TeamEngine {
     }
   }
 
+  async failPromptDelivery(
+    key: string,
+    run: { status?: string; pendingPrompt?: boolean; promptFailures?: number; agentName?: string; issueKey?: string; error?: string; finishedAt?: string; workspaceId?: string },
+    rule: { role?: string; name?: string; onBlocked?: unknown },
+  ) {
+    run.promptFailures = (run.promptFailures || 0) + 1;
+    if (run.promptFailures < PROMPT_DELIVERY_ROUNDS) {
+      this.saveState();
+      return false;
+    }
+    run.pendingPrompt = false;
+    run.status = 'failed';
+    run.error = `agent did not take the brief after ${PROMPT_DELIVERY_ROUNDS} delivery rounds`;
+    run.finishedAt = this.clock().toISOString();
+    this.commit(() => { this.saveState(); this.emit('run.failed', key, { error: run.error }); });
+    this.log(`${key}: ${run.error}; stopping for intervention`);
+    await this.report(key, rule, rule.onBlocked, coordinator(`⛔ the \`${rule.role || rule.name}\` agent for ${key} did not take the brief after ${PROMPT_DELIVERY_ROUNDS} rounds. Workspace \`${run.workspaceId}\` is still open; reset the run after inspecting it.`), 'request');
+    this.emit('run.blocked', key, { workspaceId: run.workspaceId });
+    return true;
+  }
+
   /** Follow a run until it produces result.json or the agent disappears. Safe to call again after restart. */
   supervise(key?: any) {
     // A turn started while this key's supervisor is still finishing — the queued nudge a run hands
@@ -990,7 +1013,15 @@ export class TeamEngine {
     const name = run.agentName;
     while (run.status === 'running') {
       // A brief herdr would not take at pickup is owed to the agent; give it the moment it will.
-      if (run.pendingPrompt && await this.deliverPrompt(key, run)) run.notified.blocked = false;
+      if (run.pendingPrompt) {
+        const sent = await this.deliverPrompt(key, run);
+        if (sent) {
+          run.notified.blocked = false;
+          run.promptFailures = 0;
+        } else if (await this.failPromptDelivery(key, run, rule)) {
+          return;
+        }
+      }
       // Bounded, not "until it settles": a result is read on every turn of this loop, so an agent
       // that writes result.json and keeps working — the implementer the issue let merge, waiting
       // for the reviewers' verdicts — is finalized within a minute rather than when it finally
