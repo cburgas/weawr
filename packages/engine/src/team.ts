@@ -973,12 +973,46 @@ export class TeamEngine {
     }
   }
 
+  async recycleAgent(
+    key: string,
+    run: { agentName?: string; paneId?: string; promptRecycled?: boolean; promptFailures?: number; workspaceId?: string },
+    rule: { role?: string; name?: string; agentKind?: string; permissionMode?: string; model?: string; effort?: string; agentArgs?: string[]; claudeArgs?: string[] },
+  ) {
+    if (!run.agentName || !run.paneId || run.promptRecycled) return false;
+    run.promptRecycled = true;
+    this.saveState();
+    try {
+      const stopped = await this.herdr.stopAgent(run.agentName, { exitCommand: exitCommandFor(rule.agentKind) });
+      if (stopped !== 'exited' && stopped !== 'was already gone') {
+        this.log(`${key}: cannot recycle agent ${run.agentName}: ${stopped}`);
+        return false;
+      }
+      const agentArgs = agentArgv({
+        kind: rule.agentKind, name: key, permissionMode: rule.permissionMode,
+        model: rule.model, effort: rule.effort,
+        extra: [...(rule.agentArgs || []), ...(rule.claudeArgs || [])],
+      });
+      await sleep(1500);
+      await this.startAgentWithRetry({ name: run.agentName, paneId: run.paneId, agentArgs, kind: rule.agentKind || 'claude' });
+      run.promptFailures = 0;
+      this.saveState();
+      this.log(`${key}: recycled agent ${run.agentName} in pane ${run.paneId}`);
+      return true;
+    } catch (e: unknown) {
+      this.log(`${key}: agent recycle failed: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  }
+
   async failPromptDelivery(
     key: string,
-    run: { status?: string; pendingPrompt?: boolean; promptFailures?: number; agentName?: string; issueKey?: string; error?: string; finishedAt?: string; workspaceId?: string },
-    rule: { role?: string; name?: string; onBlocked?: unknown },
+    run: { status?: string; pendingPrompt?: boolean; promptFailures?: number; promptRecycled?: boolean; agentName?: string; paneId?: string; issueKey?: string; error?: string; finishedAt?: string; workspaceId?: string },
+    rule: { role?: string; name?: string; agentKind?: string; permissionMode?: string; model?: string; effort?: string; agentArgs?: string[]; claudeArgs?: string[]; onBlocked?: unknown },
   ) {
     run.promptFailures = (run.promptFailures || 0) + 1;
+    if (!run.promptRecycled && run.promptFailures === 1) {
+      if (await this.recycleAgent(key, run, rule)) return false;
+    }
     if (run.promptFailures < PROMPT_DELIVERY_ROUNDS) {
       this.saveState();
       return false;
