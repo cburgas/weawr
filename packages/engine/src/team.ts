@@ -109,6 +109,16 @@ const PROMPT_ATTEMPTS = 3;
 const PROMPT_RETRY_MS = 4_000;
 /** How many delivery rounds before a run is failed for not taking the brief. */
 const PROMPT_DELIVERY_ROUNDS = 3;
+/** Idle without a result: nudge at ten minutes, fail at twenty. */
+const IDLE_NUDGE_MS = 10 * 60_000;
+const IDLE_FAIL_MS = 20 * 60_000;
+const IDLE_NUDGE = 'Continue this run. Your last turn ended without result.json. Inspect the current worktree and finish the task, or write result.json with a blocked verdict and the exact question.';
+
+export function idleAction(idleMs: number, nudged: boolean): 'wait' | 'nudge' | 'fail' {
+  if (idleMs >= IDLE_FAIL_MS) return 'fail';
+  if (!nudged && idleMs >= IDLE_NUDGE_MS) return 'nudge';
+  return 'wait';
+}
 /** How long a brief that landed keeps an agent busy, at the least: quiet again inside this is a brief that did not land. */
 const PROMPT_SETTLE_MS = 8_000;
 function ts(d: Date) { const p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
@@ -1096,18 +1106,47 @@ export class TeamEngine {
         // An agent that never took its brief is not asking a question; it is waiting to be told.
         // Round again: the brief is offered every time it takes input.
         if (run.pendingPrompt) { await sleep(PROMPT_RETRY_MS); continue; }
-        // Claude finished a turn without writing result.json — probably asked a question in chat.
-        this.log(`${key}: ${st} without a result — probably asking a question in ${run.workspaceId}`);
-        this.emit('run.question', key, { workspaceId: run.workspaceId });
-        if (!run.notified.idle) {
-          run.notified.idle = true; this.saveState();
-          const tail = await this.tail(name, 15);
-          await this.report(key, rule, rule.onIdle, coordinator(`💬 the \`${rule.role || rule.name}\` agent for ${key} stopped without a result and is probably asking a question. Answer it in herdr workspace \`${run.workspaceId}\`.${tail}`), 'request');
+        const now = this.clock().getTime();
+        if (!run.idleSince) {
+          run.idleSince = new Date(now).toISOString();
+          this.saveState();
+          this.log(`${key}: ${st} without a result — probably asking a question in ${run.workspaceId}`);
+          this.emit('run.question', key, { workspaceId: run.workspaceId });
+          if (!run.notified.idle) {
+            run.notified.idle = true; this.saveState();
+            const tail = await this.tail(name, 15);
+            await this.report(key, rule, rule.onIdle, coordinator(`💬 the \`${rule.role || rule.name}\` agent for ${key} stopped without a result and is probably asking a question. Answer it in herdr workspace \`${run.workspaceId}\`.${tail}`), 'request');
+          }
         }
-        await this.herdr.waitAgent(name, { until: ['working'], timeoutMs: 6 * 3600e3 });
-        this.log(`${key}: working again`);
-        this.emit('run.working', key, { after: 'question' });
-        run.notified.idle = false;
+        const idleMs = now - Date.parse(run.idleSince);
+        const action = idleAction(idleMs, Boolean(run.idleNudged));
+        if (action === 'nudge') {
+          run.idleNudged = true;
+          this.saveState();
+          this.log(`${key}: idle for ${Math.round(idleMs / 60_000)}m; sending one continuation`);
+          this.emit('run.idle_nudged', key, { workspaceId: run.workspaceId });
+          await this.herdr.prompt(name, IDLE_NUDGE, { wait: false });
+          continue;
+        }
+        if (action === 'fail') {
+          run.status = 'failed';
+          run.error = `agent idle without a result for ${Math.round(idleMs / 60_000)} minutes after a nudge`;
+          run.finishedAt = this.clock().toISOString();
+          this.commit(() => { this.saveState(); this.emit('run.failed', key, { error: run.error }); });
+          this.log(`${key}: ${run.error}; stopping for intervention`);
+          await this.report(key, rule, rule.onBlocked, coordinator(`⛔ the \`${rule.role || rule.name}\` agent for ${key} stayed idle without a result for ${Math.round(idleMs / 60_000)} minutes. Workspace \`${run.workspaceId}\` is open; reset the run after inspecting it.`), 'request');
+          return;
+        }
+        const remaining = run.idleNudged ? IDLE_FAIL_MS - idleMs : IDLE_NUDGE_MS - idleMs;
+        const next = await this.herdr.waitAgent(name, { until: ['working'], timeoutMs: Math.max(1_000, Math.min(remaining, 6 * 3600e3)) });
+        if (next === 'working') {
+          run.idleSince = undefined;
+          run.idleNudged = false;
+          run.notified.idle = false;
+          this.saveState();
+          this.log(`${key}: working again`);
+          this.emit('run.working', key, { after: 'question' });
+        }
         continue;
       }
       this.log(`${key}: unexpected wait result ${st}; retrying in 30s`);
