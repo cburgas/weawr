@@ -58,8 +58,9 @@ Four independent guards, checked before every pickup:
    rule of thumb is: unassigned or assigned to you means available.
 4. **Open blocked-by relations.** An issue with a blocker whose state type is not `completed` or
    `canceled` is skipped, with `waiting on open blocker <KEY...>` in the skip line (once per issue).
-   The fresh fetch right before claiming re-checks this, so a blocker added after the poll still
-   stops the claim. When the blocker closes, the next poll picks the issue up with no manual action.
+   The fresh fetch right before pickup re-checks this whether or not a claim label is configured,
+   so a blocker added after the poll still stops the pickup. When the blocker closes, the next poll
+   picks the issue up with no manual action.
    Linear reads this from `inverseRelations`; GitHub issues carry no dependencies here.
 
 Plus the local `state.json`, which is what stops the same watcher re-picking during a run, and

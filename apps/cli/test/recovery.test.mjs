@@ -185,3 +185,20 @@ test('a blocker added after the poll stops the fresh claim', async () => {
   assert.equal(a.state.runs['GH-7@impl'], undefined, 'the aborted run is forgotten');
   store.close();
 });
+
+test('a blocker added after the poll stops pickup even when no claim label is configured', async () => {
+  const dir = repo(CONFIG({ rules: [{ name: 'impl', role: 'impl', match: 'any:true', claimLabel: null }] }));
+  const store = SqliteStore.open(storePath(teamPaths(dir).stateDir));
+  const tracker = fakeTracker();
+  tracker.issue = { ...ISSUE, blockedBy: [{ identifier: 'GH-1', stateType: 'started' }] };
+  let labels = 0;
+  tracker.addLabel = async () => { labels += 1; };
+  const a = engine(dir, { store, tracker });
+  assert.equal(a.cfg.rules[0].claimLabel, null);
+  await assert.rejects(a.pickUp(ISSUE, a.cfg.rules[0]), /skipped, waiting on open blocker GH-1/);
+  assert.equal(labels, 0, 'there is no claim label to add');
+  assert.equal(a.state.runs['GH-7@impl'], undefined, 'the aborted run is forgotten');
+  assert.equal(store.load().runs['GH-7@impl'], undefined, 'the skip is persisted');
+  assert.ok(store.eventsAfter(0).some((e) => e.kind === 'run.skipped'), 'the skip is emitted');
+  store.close();
+});

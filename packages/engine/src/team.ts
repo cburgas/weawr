@@ -595,23 +595,24 @@ export class TeamEngine {
 
     // Claim on Linear first, so a second watcher (or this one after a crash) sees it before any work starts.
     // Nothing has been built yet, so if the claim cannot be made the run is forgotten rather than left
-    // behind as `starting` — a stale `starting` run is what resume() trips over on the next start.
+    // behind as `starting`; a stale `starting` run is what resume() trips over on the next start.
     const claimLabel = claimLabelFor(rule);
-    if (this.tracker && claimLabel) {
+    if (this.tracker) {
       try {
-        // The fresh fetch happens either way — this is the last look before any work starts. What
-        // changes is what counts as taken: a further turn of a role whose claim never came off must
-        // not be refused by its own label and its own pickup comment, but a person who took the
-        // issue over since the last turn still ends it.
+        // The fresh fetch happens whenever there is a tracker, claim label or not: this is the last
+        // look before any work starts, and an open blocker stops pickup even with no label to add.
+        // With a label, what counts as taken changes: a further turn of a role whose claim never came
+        // off must not be refused by its own label and its own pickup comment, but a person who took
+        // the issue over since the last turn still ends it.
         const fresh = await this.tracker.issueByKey(issue.identifier);
-        const why = fresh && (blockedByOpen(fresh) || (holdsClaim ? heldByAPerson(fresh, rule, await this.tracker.me()) : alreadyTaken(fresh, rule, await this.tracker.me())));
+        const why = fresh && (blockedByOpen(fresh) || (claimLabel && (holdsClaim ? heldByAPerson(fresh, rule, await this.tracker.me()) : alreadyTaken(fresh, rule, await this.tracker.me()))));
         if (why) throw new Error(`skipped, ${why}`);
-        await this.tracker.addLabel(issue.id, claimLabel);
+        if (claimLabel) await this.tracker.addLabel(issue.id, claimLabel);
       } catch (e: any) {
         this.commit(() => { delete this.state.runs[key]; this.saveState(); this.emit('run.skipped', null, { key, why: e.message }); });
         throw e;
       }
-      run.claimed = claimLabel; this.commit(() => { this.saveState(); this.emit('run.claimed', key, { label: claimLabel }); });
+      if (claimLabel) { run.claimed = claimLabel; this.commit(() => { this.saveState(); this.emit('run.claimed', key, { label: claimLabel }); }); }
     }
 
     try {
