@@ -29,7 +29,7 @@ const { agentPlacement, isBlocked, isNameTaken, isStalled, workspaceOwner } = _h
 const { desiredBranch, reconcileBranch } = _branch as Record<string, any>;
 const { catchUp, defaultBranch, makeWorktree, pullBase, removeWorktree } = _worktree as Record<string, any>;
 const { agentArgv, describeAgent, exitCommandFor } = _agents as Record<string, any>;
-const { conflictPrompt, keepMergeable, mergePr, parsePrUrl, prState, watchesMerge } = _pr as Record<string, any>;
+const { checkPrompt, conflictPrompt, keepChecks, keepMergeable, mergePr, parsePrUrl, prState, watchesMerge } = _pr as Record<string, any>;
 const { nudgedByLabel, nudgesIn, nudgesLeft, nudgesSent, planNudge } = _nudge as Record<string, any>;
 const { GitHubTracker } = _github as Record<string, any>;
 import { briefVars, renderBrief } from './brief.js';
@@ -1436,7 +1436,7 @@ export class TeamEngine {
       catch (e: any) { this.warnOnce(`pr:${key}:${e.message}`, `${key}: cannot read ${run.prUrl}, so a merge cannot be seen: ${e.message}`); }
       run.prCheckedAt = this.clock().toISOString(); this.saveState();
       if (!pr) continue;
-      if (pr.state === 'open') { await this.keepMergeable(key, run, rule, pr); continue; }
+      if (pr.state === 'open') { await this.keepMergeable(key, run, rule, pr); await this.keepChecks(key, run, rule, pr); continue; }
       if (pr.state === 'closed') {
         run.status = 'done'; run.finishedAt ||= this.clock().toISOString(); this.commit(() => { this.saveState(); this.emit('run.pr_closed', key, { prUrl: run.prUrl }); });
         this.log(`${key}: ${run.prUrl} was closed without merging; leaving workspace ${run.workspaceId} and the worktree alone`);
@@ -1478,6 +1478,24 @@ export class TeamEngine {
       lookupAgent: () => (run.agentName ? this.herdr.agentGet(run.agentName) : null),
       nudge: () => this.herdr.prompt(run.agentName, conflictPrompt({ prUrl: run.prUrl, branch: run.branch, baseRef: pr.baseRef, briefPath: run.dir ? path.join(run.dir, 'brief.md') : null })),
       tellPerson: () => this.report(key, rule, rule.onBlocked, coordinator(`⚠️ ${run.prUrl} conflicts with \`${base}\` and the implementer's session for ${key} has ended, so nobody is there to bring the branch up to date. Merge \`${base}\` into \`${run.branch || 'the branch'}\` by hand, or open a new session on it.`), 'request'),
+    });
+    if (did && did !== 'retry') this.saveState();
+  }
+
+  /**
+   * An open pull request whose head has failing checks is returned to the implementer the same
+   * way a conflict is: one nudge per failing head, naming the checks and short details. A
+   * session that has gone is replaced by an `onBlocked` report naming the checks, once per head.
+   */
+  async keepChecks(key?: any, run?: any, rule?: any, pr?: any) {
+    const failed = (Array.isArray(pr?.failedChecks) ? pr.failedChecks : [])
+      .map((c: unknown) => (c && typeof c === 'object' && 'name' in c && typeof c.name === 'string' ? c.name.trim() : ''))
+      .filter(Boolean).join(', ') || 'required checks';
+    const did = await keepChecks(run, pr, {
+      log: (m?: any) => this.log(`${key}: ${m}`),
+      lookupAgent: () => (run.agentName ? this.herdr.agentGet(run.agentName) : null),
+      nudge: () => this.herdr.prompt(run.agentName, checkPrompt({ prUrl: run.prUrl, branch: run.branch, checks: pr.failedChecks })),
+      tellPerson: () => this.report(key, rule, rule.onBlocked, coordinator(`⚠️ ${run.prUrl} checks failed (${failed}) and the implementer's session for ${key} has ended, so nobody is there to fix them. Check the PR's logs and either open a new session on the branch or fix them by hand.`), 'request'),
     });
     if (did && did !== 'retry') this.saveState();
   }

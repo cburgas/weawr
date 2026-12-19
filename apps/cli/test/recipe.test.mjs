@@ -160,7 +160,11 @@ test('when the last reviewer approves the current head and the label is on, the 
   const calls = [];
   const gh = { state: 'open', head: 'abcdef1234567', conflicts: false, labels: ['ai', 'auto-merge'] };
   const tracker = { async me() { return { id: 'me' }; }, async issueByKey(k) { return ISSUE({ identifier: k, labels: gh.labels }); }, async comment(id, body) { calls.push(['comment', body]); }, async addLabel() {}, async removeLabel() {}, async assign() {}, async setState() {} };
-  const fetchImpl = async () => new Response(JSON.stringify({ state: gh.state, merged: false, head: { sha: gh.head }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean' }), { status: 200 });
+  const fetchImpl = async (url) => {
+    if (url.includes('/check-runs')) return new Response(JSON.stringify({ total_count: 0, check_runs: [] }), { status: 200 });
+    if (url.endsWith('/status')) return new Response(JSON.stringify({ state: 'success', statuses: [] }), { status: 200 });
+    return new Response(JSON.stringify({ state: gh.state, merged: false, head: { sha: gh.head }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean' }), { status: 200 });
+  };
   const prUrl = 'https://github.com/o/r/pull/9';
   const runs = {
     'GH-7@impl': { rule: 'impl', role: 'impl', pass: 1, status: 'awaiting_merge', issueId: 'i7', issueKey: 'GH-7', title: 't', startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T01:00:00Z', agentName: 'gh-7-impl', workspaceId: 'w1', prUrl, result: { status: 'pr_open', prUrl }, notified: {}, worktree: 'none', workDir: dir, dir: path.join(dir, '.weawr', 'state', 'runs', 'GH-7@impl'), resultPath: path.join(dir, '.weawr', 'state', 'runs', 'GH-7@impl', 'result.json'), briefPath: path.join(dir, '.weawr', 'state', 'runs', 'GH-7@impl', 'brief.md') },
@@ -196,6 +200,8 @@ test('merge: the label now, every reviewer\'s structured approval of the current
   const fetchImpl = async (url, init = {}) => {
     calls.push([init.method || 'GET', url, init.body ? JSON.parse(init.body) : null]);
     if (init.method === 'PUT') return new Response(JSON.stringify({ merged: true, sha: 'merged123' }), { status: 200 });
+    if (url.includes('/check-runs')) return new Response(JSON.stringify({ total_count: 0, check_runs: [] }), { status: 200 });
+    if (url.endsWith('/status')) return new Response(JSON.stringify({ state: 'success', statuses: [] }), { status: 200 });
     return new Response(JSON.stringify({ state: gh.state, merged: false, head: { sha: gh.head }, base: { ref: 'main' }, mergeable: !gh.conflicts, mergeable_state: gh.conflicts ? 'dirty' : 'clean' }), { status: 200 });
   };
   const prUrl = 'https://github.com/o/r/pull/9';

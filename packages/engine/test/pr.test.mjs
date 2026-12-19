@@ -1,13 +1,36 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { apiBase, conflictPrompt, conflictStep, conflictsOf, keepMergeable, parsePrUrl, prForBranch, prState, stateOf, watchesMerge } from '../dist/adapters/pr.mjs';
+import { apiBase, checkPrompt, checkStep, conflictPrompt, conflictStep, conflictsOf, keepChecks, keepMergeable, parsePrUrl, prForBranch, prState, stateOf, watchesMerge } from '../dist/adapters/pr.mjs';
 
-/** A fetch that answers one GitHub payload and records what it was asked. */
+function reply(body, status = 200) {
+  return { ok: status < 400, status, text: async () => JSON.stringify(body) };
+}
+
+/** A fetch that answers one GitHub payload and records what it was asked. Check endpoints answer clean. */
 function fakeFetch(body, { status = 200 } = {}) {
   const calls = [];
   const f = async (url, init) => {
     calls.push({ url, headers: init?.headers || {} });
-    return { ok: status < 400, status, text: async () => JSON.stringify(body) };
+    const answer = url.includes('/check-runs') ? { total_count: 0, check_runs: [] }
+      : url.includes('/check-suites') ? { total_count: 0, check_suites: [] }
+      : url.includes('/status') ? { state: 'success', statuses: [] } : body;
+    return reply(answer, status);
+  };
+  f.calls = calls;
+  return f;
+}
+
+/** A URL-routed fetch for check tests: routes are payloads, { json, status }, or an Error to throw. */
+function routeFetch(routes) {
+  const calls = [];
+  const f = async (url, init) => {
+    calls.push({ url, headers: init?.headers || {} });
+    const hit = Object.entries(routes).find(([part]) => url.includes(part));
+    if (!hit) throw new Error(`unexpected fetch ${url}`);
+    const answer = hit[1];
+    if (answer instanceof Error) throw answer;
+    if (answer && typeof answer === 'object' && 'json' in answer) return reply(answer.json, answer.status ?? 200);
+    return reply(answer, 200);
   };
   f.calls = calls;
   return f;
@@ -37,7 +60,7 @@ test('merged, closed and open are told apart the way GitHub reports them', () =>
 test('a merged PR comes back with the time it was merged', async () => {
   const fetchImpl = fakeFetch({ state: 'closed', merged: true, merged_at: '2026-09-06T10:00:00Z' });
   const r = await prState('https://github.com/jmwind/weawr/pull/23', { token: 'tok', fetchImpl });
-  assert.deepEqual(r, { state: 'merged', mergedAt: '2026-09-06T10:00:00Z', number: 23, url: 'https://github.com/jmwind/weawr/pull/23', headSha: null, baseRef: null, conflicts: null });
+  assert.deepEqual(r, { state: 'merged', mergedAt: '2026-09-06T10:00:00Z', number: 23, url: 'https://github.com/jmwind/weawr/pull/23', headSha: null, baseRef: null, conflicts: null, failedChecks: null });
   assert.equal(fetchImpl.calls[0].url, 'https://api.github.com/repos/jmwind/weawr/pulls/23');
   assert.equal(fetchImpl.calls[0].headers.authorization, 'Bearer tok');
 });
@@ -110,10 +133,14 @@ test('conflicts are GitHub\'s "dirty"; "blocked", "behind" and "unstable" are cl
   assert.equal(conflictsOf(null), null);
 });
 
-test('an open PR comes back with its head, base and whether it conflicts', async () => {
+test('an open PR comes back with its head, base, conflicts and clean checks', async () => {
   const fetchImpl = fakeFetch({ state: 'open', merged: false, mergeable: false, mergeable_state: 'dirty', head: { sha: 'abc123' }, base: { ref: 'main' } });
   const r = await prState('https://github.com/jmwind/weawr/pull/23', { fetchImpl });
-  assert.deepEqual(r, { state: 'open', mergedAt: null, number: 23, url: 'https://github.com/jmwind/weawr/pull/23', headSha: 'abc123', baseRef: 'main', conflicts: true });
+  assert.deepEqual(r, { state: 'open', mergedAt: null, number: 23, url: 'https://github.com/jmwind/weawr/pull/23', headSha: 'abc123', baseRef: 'main', conflicts: true, failedChecks: [] });
+  assert.equal(fetchImpl.calls.length, 4);
+  assert.equal(fetchImpl.calls[1].url, 'https://api.github.com/repos/jmwind/weawr/commits/abc123/check-runs?per_page=100');
+  assert.equal(fetchImpl.calls[2].url, 'https://api.github.com/repos/jmwind/weawr/commits/abc123/check-suites?per_page=100');
+  assert.equal(fetchImpl.calls[3].url, 'https://api.github.com/repos/jmwind/weawr/commits/abc123/status?per_page=100');
 });
 
 test('the implementer is told once per conflict, again when the head moves and still conflicts, and forgotten when clean', () => {
@@ -165,6 +192,7 @@ function harness({ agent = [], nudge = [] } = {}) {
   };
 }
 const dirtyPr = (headSha = 'a1') => ({ state: 'open', url: 'https://github.com/o/r/pull/9', baseRef: 'main', conflicts: true, headSha });
+const failedPr = (headSha = 'a1') => ({ state: 'open', url: 'https://github.com/o/r/pull/9', baseRef: 'main', headSha, failedChecks: [{ name: 'unit', detail: '2 tests failed' }] });
 
 test('a herdr that cannot be asked is not a session that is gone: the watcher tries again, then tells the recovered agent', async () => {
   // The bug the tech-lead review found: catch(() => null) on the lookup made a herdr timeout look
@@ -228,5 +256,256 @@ test('the conflict message says what happened, what to do, and what never to do'
   const bare = conflictPrompt({ prUrl: 'https://github.com/o/r/pull/9' });
   assert.match(bare, /conflicts with the base branch/);
   assert.match(bare, /git merge origin\/<base>/);
+  assert.doesNotMatch(bare, /\(\)/);
+});
+
+test('failing check runs, check suites and combined statuses are normalized for the PR head', async () => {
+  const long = 'x'.repeat(240);
+  const prBody = { state: 'open', merged: false, head: { sha: 'abc123' }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean' };
+  const runs = {
+    total_count: 9,
+    check_runs: [
+      { name: 'unit', status: 'completed', conclusion: 'failure', output: { title: '  2 tests failed\nin parser  ', summary: 'summary not used', text: 'text not used' } },
+      { name: 'lint', status: 'completed', conclusion: 'timed_out', output: { summary: 'lint timed out' } },
+      { name: 'e2e', status: 'completed', conclusion: 'cancelled', output: { text: 'run cancelled' } },
+      { name: 'deploy', status: 'completed', conclusion: 'action_required' },
+      { name: 'stale-check', status: 'completed', conclusion: 'stale', output: { summary: long } },
+      { name: 'ok', status: 'completed', conclusion: 'success', output: { title: 'passed' } },
+      { name: 'skipped', status: 'completed', conclusion: 'skipped' },
+      { name: 'neutral', status: 'completed', conclusion: 'neutral' },
+      { name: 'running', status: 'in_progress', conclusion: null },
+    ],
+  };
+  const suites = {
+    total_count: 3,
+    check_suites: [
+      { id: 42, status: 'completed', conclusion: 'startup_failure', app: { slug: 'github-actions' } },
+      { id: 77, status: 'completed', conclusion: 'startup_failure', app: null },
+      { id: 43, status: 'completed', conclusion: 'success', app: { slug: 'other' } },
+    ],
+  };
+  const combined = {
+    state: 'failure',
+    statuses: [
+      { context: 'ci/legacy', state: 'failure', description: '  Legacy build\nfailed ', target_url: 'https://ci.example/legacy' },
+      { context: 'ci/error', state: 'error', description: '', target_url: 'https://ci.example/error' },
+      { context: 'ci/green', state: 'success', description: 'green' },
+      { context: 'ci/pending', state: 'pending' },
+    ],
+  };
+  const fetchImpl = routeFetch({ '/pulls/23': prBody, '/check-runs': runs, '/check-suites': suites, '/status': combined });
+  const r = await prState('https://github.com/jmwind/weawr/pull/23', { token: 'tok', fetchImpl });
+  assert.deepEqual(r.failedChecks, [
+    { name: 'unit', detail: '2 tests failed in parser' },
+    { name: 'lint', detail: 'lint timed out' },
+    { name: 'e2e', detail: 'run cancelled' },
+    { name: 'deploy', detail: 'action_required' },
+    { name: 'stale-check', detail: `${'x'.repeat(197)}...` },
+    { name: 'github-actions', detail: 'startup_failure (completed)' },
+    { name: 'check suite 77', detail: 'startup_failure (completed)' },
+    { name: 'ci/legacy', detail: 'Legacy build failed' },
+    { name: 'ci/error', detail: 'https://ci.example/error' },
+  ]);
+  assert.equal(r.failedChecks[4].detail.length, 200);
+  assert.equal(r.failedChecks[4].detail.endsWith('...'), true);
+  assert.equal(fetchImpl.calls[1].url, 'https://api.github.com/repos/jmwind/weawr/commits/abc123/check-runs?per_page=100');
+  assert.equal(fetchImpl.calls[2].url, 'https://api.github.com/repos/jmwind/weawr/commits/abc123/check-suites?per_page=100');
+  assert.equal(fetchImpl.calls[3].url, 'https://api.github.com/repos/jmwind/weawr/commits/abc123/status?per_page=100');
+  assert.equal(fetchImpl.calls[1].headers.authorization, 'Bearer tok');
+  assert.equal(fetchImpl.calls[3].headers.authorization, 'Bearer tok');
+});
+
+test('a clean check read is [], and missing head or failed check fetches are unknown', async () => {
+  const prBody = { state: 'open', head: { sha: 'abc123' }, base: { ref: 'main' } };
+  const cleanRuns = { total_count: 1, check_runs: [{ name: 'unit', status: 'completed', conclusion: 'success' }] };
+  const cleanSuites = { total_count: 0, check_suites: [] };
+  const cleanStatus = { state: 'success', statuses: [] };
+  const clean = await prState('https://github.com/o/r/pull/1', {
+    fetchImpl: routeFetch({
+      '/pulls/1': prBody,
+      '/check-runs': cleanRuns,
+      '/check-suites': cleanSuites,
+      '/status': cleanStatus,
+    }),
+  });
+  assert.deepEqual(clean.failedChecks, []);
+
+  const noHeadFetch = routeFetch({ '/pulls/1': { state: 'open' } });
+  const noHead = await prState('https://github.com/o/r/pull/1', { fetchImpl: noHeadFetch });
+  assert.equal(noHead.failedChecks, null);
+  assert.equal(noHeadFetch.calls.length, 1, 'no head means no check requests');
+
+  const runsFail = routeFetch({ '/pulls/1': prBody, '/check-runs': { json: { message: 'boom' }, status: 500 }, '/check-suites': cleanSuites, '/status': cleanStatus });
+  assert.equal((await prState('https://github.com/o/r/pull/1', { fetchImpl: runsFail })).failedChecks, null);
+
+  const suitesFail = routeFetch({ '/pulls/1': prBody, '/check-runs': cleanRuns, '/check-suites': { json: { message: 'boom' }, status: 502 }, '/status': cleanStatus });
+  assert.equal((await prState('https://github.com/o/r/pull/1', { fetchImpl: suitesFail })).failedChecks, null);
+
+  const statusFail = routeFetch({ '/pulls/1': prBody, '/check-runs': cleanRuns, '/check-suites': cleanSuites, '/status': { json: { message: 'forbidden' }, status: 403 } });
+  assert.equal((await prState('https://github.com/o/r/pull/1', { fetchImpl: statusFail })).failedChecks, null);
+
+  const networkFail = routeFetch({ '/pulls/1': prBody, '/check-runs': new Error('offline'), '/check-suites': cleanSuites, '/status': cleanStatus });
+  assert.equal((await prState('https://github.com/o/r/pull/1', { fetchImpl: networkFail })).failedChecks, null);
+
+  const malformed = routeFetch({ '/pulls/1': prBody, '/check-runs': {}, '/check-suites': cleanSuites, '/status': cleanStatus });
+  assert.equal((await prState('https://github.com/o/r/pull/1', { fetchImpl: malformed })).failedChecks, null);
+
+  const malformedSuites = routeFetch({ '/pulls/1': prBody, '/check-runs': cleanRuns, '/check-suites': { total_count: 0 }, '/status': cleanStatus });
+  assert.equal((await prState('https://github.com/o/r/pull/1', { fetchImpl: malformedSuites })).failedChecks, null);
+
+  const topFail = routeFetch({ '/pulls/1': prBody, '/check-runs': cleanRuns, '/check-suites': cleanSuites, '/status': { state: 'error', statuses: [] } });
+  assert.deepEqual((await prState('https://github.com/o/r/pull/1', { fetchImpl: topFail })).failedChecks, [{ name: 'status', detail: 'error' }]);
+});
+
+test('unfinished or truncated check data is unknown, not clean', async () => {
+  const prBody = { state: 'open', head: { sha: 'abc123' }, base: { ref: 'main' } };
+  const cleanRuns = { total_count: 0, check_runs: [] };
+  const cleanSuites = { total_count: 0, check_suites: [] };
+  const cleanStatus = { state: 'success', statuses: [] };
+  const read = (overrides) => prState('https://github.com/o/r/pull/1', {
+    fetchImpl: routeFetch({
+      '/pulls/1': prBody,
+      '/check-runs': cleanRuns,
+      '/check-suites': cleanSuites,
+      '/status': cleanStatus,
+      ...overrides,
+    }),
+  });
+  assert.equal((await read({ '/check-runs': { total_count: 1, check_runs: [{ name: 'unit', status: 'in_progress', conclusion: null }] } })).failedChecks, null);
+  assert.equal((await read({ '/check-runs': { total_count: 1, check_runs: [{ name: 'unit', status: 'queued', conclusion: null }] } })).failedChecks, null);
+  assert.equal((await read({ '/check-suites': { total_count: 1, check_suites: [{ id: 1, status: 'in_progress', conclusion: null }] } })).failedChecks, null);
+  assert.equal((await read({ '/status': { state: 'pending', statuses: [] } })).failedChecks, null);
+  assert.equal((await read({ '/status': { state: 'pending', statuses: [{ context: 'ci', state: 'pending' }] } })).failedChecks, null);
+  assert.equal((await read({ '/check-runs': { total_count: 2, check_runs: [{ name: 'unit', status: 'completed', conclusion: 'success' }] } })).failedChecks, null);
+  assert.equal((await read({ '/check-suites': { total_count: 2, check_suites: [{ id: 1, status: 'completed', conclusion: 'success' }] } })).failedChecks, null);
+});
+
+test('a failure is reported even while another check is still pending', async () => {
+  const prBody = { state: 'open', head: { sha: 'abc123' }, base: { ref: 'main' } };
+  const r = await prState('https://github.com/o/r/pull/1', {
+    fetchImpl: routeFetch({
+      '/pulls/1': prBody,
+      '/check-runs': {
+        total_count: 2,
+        check_runs: [
+          { name: 'unit', status: 'completed', conclusion: 'failure', output: { title: '1 failed' } },
+          { name: 'lint', status: 'in_progress', conclusion: null },
+        ],
+      },
+      '/check-suites': { total_count: 1, check_suites: [{ id: 5, status: 'in_progress', conclusion: null }] },
+      '/status': { state: 'pending', statuses: [{ context: 'ci', state: 'pending' }] },
+    }),
+  });
+  assert.deepEqual(r.failedChecks, [{ name: 'unit', detail: '1 failed' }]);
+});
+
+test('a failing head is nudged once, a new head resets it, clean clears, unknown is neither', () => {
+  const failed = (headSha, name = 'unit') => ({ state: 'open', headSha, failedChecks: [{ name, detail: 'failed' }] });
+  const clean = (headSha) => ({ state: 'open', headSha, failedChecks: [] });
+  const unknown = (headSha) => ({ state: 'open', headSha, failedChecks: null });
+  assert.equal(checkStep({}, failed('a1')), 'nudge');
+  assert.equal(checkStep({ failedChecksHead: 'a1' }, failed('a1')), null);
+  assert.equal(checkStep({ failedChecksHead: 'a1' }, failed('b2')), 'nudge');
+  assert.equal(checkStep({ failedChecksHead: 'b2' }, clean('b2')), 'clear');
+  assert.equal(checkStep({}, clean('b2')), null);
+  assert.equal(checkStep({ failedChecksHead: 'a1' }, unknown('a1')), null, 'unknown does not clear the marker');
+  assert.equal(checkStep({ failedChecksHead: 'a1' }, { ...unknown('b2'), failedChecks: undefined }), null);
+  assert.equal(checkStep({ failedChecksHead: 'a1' }, { state: 'merged', failedChecks: [] }), null);
+  assert.equal(checkStep({}, null), null);
+  // A payload without a head sha still gets nudged once.
+  assert.equal(checkStep({}, failed(null)), 'nudge');
+  assert.equal(checkStep({ failedChecksHead: 'unknown' }, failed(null)), null);
+});
+
+test('keepChecks retries a herdr lookup that cannot answer, then nudges once', async () => {
+  const run = {};
+  const h = harness({ agent: [new Error('herdr agent get: timeout'), { name: 'gh-9-impl' }], nudge: [{}] });
+  assert.equal(await keepChecks(run, failedPr(), h.deps), 'retry');
+  assert.equal(run.failedChecksHead, undefined, 'nothing was told, so nothing is remembered');
+  assert.deepEqual(h.calls, ['lookup']);
+  assert.equal(await keepChecks(run, failedPr(), h.deps), 'nudged');
+  assert.equal(run.failedChecksHead, 'a1');
+  assert.deepEqual(h.calls, ['lookup', 'lookup', 'nudge']);
+  assert.equal(await keepChecks(run, failedPr(), h.deps), null);
+  assert.deepEqual(h.calls, ['lookup', 'lookup', 'nudge']);
+  assert.equal(await keepChecks(run, failedPr('b2'), h.deps), 'nudged', 'a new failing head nudges again');
+  assert.equal(run.failedChecksHead, 'b2');
+});
+
+test('keepChecks tells the person once when the agent is gone', async () => {
+  const run = {};
+  const h = harness({ agent: [null] });
+  assert.equal(await keepChecks(run, failedPr(), h.deps), 'told');
+  assert.equal(run.failedChecksHead, 'a1');
+  assert.deepEqual(h.calls, ['lookup', 'tell']);
+  assert.equal(await keepChecks(run, failedPr(), h.deps), null);
+  assert.deepEqual(h.calls, ['lookup', 'tell'], 'not told twice for the same head');
+});
+
+test('keepChecks retries when a prompt is refused (a dialog is up)', async () => {
+  const run = {};
+  const blocked = Object.assign(new Error('agent is blocked'), { code: 'agent_blocked' });
+  const h = harness({ agent: [{ name: 'gh-9-impl' }], nudge: [blocked, {}] });
+  assert.equal(await keepChecks(run, failedPr(), h.deps), 'retry');
+  assert.equal(run.failedChecksHead, undefined);
+  assert.equal(await keepChecks(run, failedPr(), h.deps), 'nudged');
+  assert.equal(run.failedChecksHead, 'a1');
+});
+
+test('failed to unknown to failed on one head is one nudge, and a clean read ends it', async () => {
+  const run = {};
+  const h = harness({ agent: [{ name: 'gh-9-impl' }], nudge: [{}] });
+  assert.equal(await keepChecks(run, failedPr(), h.deps), 'nudged');
+  assert.equal(await keepChecks(run, { ...failedPr(), failedChecks: null }, h.deps), null, 'unknown checks change nothing');
+  assert.equal(run.failedChecksHead, 'a1');
+  assert.equal(await keepChecks(run, failedPr(), h.deps), null, 'the same failing head is not announced twice');
+  assert.equal(await keepChecks(run, { ...failedPr(), failedChecks: [] }, h.deps), 'cleared');
+  assert.equal(run.failedChecksHead, undefined);
+  assert.equal(h.calls.filter((c) => c === 'nudge').length, 1);
+});
+
+test('fail to pending to fail on one head does not clear the marker or nudge twice', async () => {
+  const prBody = { state: 'open', head: { sha: 'abc123' }, base: { ref: 'main' } };
+  const suites = { total_count: 0, check_suites: [] };
+  const cleanStatus = { state: 'success', statuses: [] };
+  const failing = routeFetch({
+    '/pulls/1': prBody,
+    '/check-runs': { total_count: 1, check_runs: [{ name: 'unit', status: 'completed', conclusion: 'failure', output: { title: '1 failed' } }] },
+    '/check-suites': suites,
+    '/status': cleanStatus,
+  });
+  const pending = routeFetch({
+    '/pulls/1': prBody,
+    '/check-runs': { total_count: 1, check_runs: [{ name: 'unit', status: 'in_progress', conclusion: null }] },
+    '/check-suites': suites,
+    '/status': cleanStatus,
+  });
+  const run = {};
+  const h = harness({ agent: [{ name: 'gh-9-impl' }], nudge: [{}] });
+  const first = await prState('https://github.com/o/r/pull/1', { fetchImpl: failing });
+  assert.equal(await keepChecks(run, first, h.deps), 'nudged');
+  assert.equal(run.failedChecksHead, 'abc123');
+  const mid = await prState('https://github.com/o/r/pull/1', { fetchImpl: pending });
+  assert.equal(mid.failedChecks, null);
+  assert.equal(await keepChecks(run, mid, h.deps), null);
+  assert.equal(run.failedChecksHead, 'abc123', 'pending does not clear the marker');
+  const last = await prState('https://github.com/o/r/pull/1', { fetchImpl: failing });
+  assert.deepEqual(last.failedChecks, first.failedChecks);
+  assert.equal(await keepChecks(run, last, h.deps), null, 'the same head is not nudged twice');
+  assert.equal(h.calls.filter((c) => c === 'nudge').length, 1);
+});
+
+test('the check message names failures, what to do, and what never to do', () => {
+  const msg = checkPrompt({ prUrl: 'https://github.com/o/r/pull/9', branch: '9-fix-impl', checks: [{ name: 'unit', detail: '2 tests failed' }, { name: 'lint', detail: 'timed_out' }] });
+  assert.match(msg, /^weawr: required checks failed on your pull request https:\/\/github\.com\/o\/r\/pull\/9: unit \(2 tests failed\); lint \(timed_out\)/);
+  assert.match(msg, /`9-fix-impl`/);
+  assert.match(msg, /re-run the repository's checks/);
+  assert.match(msg, /push to the same branch/);
+  assert.match(msg, /say on the PR in one line what fixed it/);
+  assert.match(msg, /Do not rewrite the result file/);
+  assert.match(msg, /Then stop again/);
+  const bare = checkPrompt({ prUrl: 'https://github.com/o/r/pull/9' });
+  assert.match(bare, /required checks/);
+  assert.match(bare, /your branch/);
   assert.doesNotMatch(bare, /\(\)/);
 });

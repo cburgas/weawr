@@ -166,6 +166,13 @@ merges head B); the PR is open with no conflicts. Then it asks GitHub to merge *
 branch protection enforced on top, and says on the issue what allowed it. Nothing in a brief
 claims to enforce this; the command does.
 
+While a pull request is open, the watcher's once-a-minute PR read also checks its head's check
+runs and combined status: a failing head nudges the implementer once per head with the failing
+check names and short details, and a missing session falls back to the rule's `onBlocked`
+report. The decisions are in `packages/engine/src/adapters/pr.mjs`; `TeamEngine.checkMerges`
+wires them into herdr, the tracker and state, with `failedChecksHead` on the run record as the
+per-head marker.
+
 ## The CLI interface: `weawr serve`, the protocol and the client
 
 Every UI reads canonical facts and asks for actions through the CLI. A browser or a phone cannot
