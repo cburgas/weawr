@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { TeamEngine, SqliteStore, createApplication, teamPaths, loadConfig, storePath } from '@weawr/engine';
 
 const PROMPTS = fileURLToPath(new URL('../../../packages/recipes/prompts', import.meta.url));
-const ISSUE = { id: 'i7', identifier: 'GH-7', ref: 'GH-7', title: 'Fix the thing', description: '', url: 'https://example.test/7', labels: ['ai'], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open', type: 'started' } };
+const ISSUE = { id: 'i7', identifier: 'GH-7', ref: 'GH-7', title: 'Fix the thing', description: '', url: 'https://example.test/7', labels: ['ai'], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open', type: 'started' }, blockedBy: [] };
 
 function repo(config) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'weawr-recover-')));
@@ -170,4 +170,35 @@ test('every attempt keeps its own brief and policy: the record is not rewritten 
   assert.equal(both[0].spec.agent.model, null, 'the first attempt still says what it was given');
   assert.equal(both[1].spec.agent.model, 'other-model');
   assert.equal(both[0].spec.recipe.templateHash, both[1].spec.recipe.templateHash, 'same template, different policy');
+});
+
+test('a blocker added after the poll stops the fresh claim', async () => {
+  const dir = repo(CONFIG());
+  const store = SqliteStore.open(storePath(teamPaths(dir).stateDir));
+  const tracker = fakeTracker();
+  tracker.issue = { ...ISSUE, blockedBy: [{ identifier: 'GH-1', stateType: 'started' }] };
+  let labels = 0;
+  tracker.addLabel = async () => { labels += 1; };
+  const a = engine(dir, { store, tracker });
+  await assert.rejects(a.pickUp(ISSUE, a.cfg.rules[0]), /skipped, waiting on open blocker GH-1/);
+  assert.equal(labels, 0, 'the fresh blocker stops the claim label');
+  assert.equal(a.state.runs['GH-7@impl'], undefined, 'the aborted run is forgotten');
+  store.close();
+});
+
+test('a blocker added after the poll stops pickup even when no claim label is configured', async () => {
+  const dir = repo(CONFIG({ rules: [{ name: 'impl', role: 'impl', match: 'any:true', claimLabel: null }] }));
+  const store = SqliteStore.open(storePath(teamPaths(dir).stateDir));
+  const tracker = fakeTracker();
+  tracker.issue = { ...ISSUE, blockedBy: [{ identifier: 'GH-1', stateType: 'started' }] };
+  let labels = 0;
+  tracker.addLabel = async () => { labels += 1; };
+  const a = engine(dir, { store, tracker });
+  assert.equal(a.cfg.rules[0].claimLabel, null);
+  await assert.rejects(a.pickUp(ISSUE, a.cfg.rules[0]), /skipped, waiting on open blocker GH-1/);
+  assert.equal(labels, 0, 'there is no claim label to add');
+  assert.equal(a.state.runs['GH-7@impl'], undefined, 'the aborted run is forgotten');
+  assert.equal(store.load().runs['GH-7@impl'], undefined, 'the skip is persisted');
+  assert.ok(store.eventsAfter(0).some((e) => e.kind === 'run.skipped'), 'the skip is emitted');
+  store.close();
 });

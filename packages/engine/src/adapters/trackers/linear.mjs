@@ -191,6 +191,7 @@ const ISSUE_FIELDS = `{
   assignee { id name displayName email }
   creator { id name displayName email }
   state { id name type }
+  inverseRelations { nodes { type issue { identifier state { type } } } }
   cycle { id number isActive }
   comments(last: 25) { nodes { body createdAt user { name displayName } } }
 }`;
@@ -205,6 +206,9 @@ const ISSUES_QUERY = `query($filter: IssueFilter, $first: Int, $after: String) {
 const user = (u) => (u ? { id: u.id, login: null, name: u.name, displayName: u.displayName, email: u.email } : null);
 
 export function normalizeIssue(n) {
+  const blockedBy = (n.inverseRelations?.nodes || [])
+    .filter((r) => r?.type === 'blocks' && r.issue?.identifier && r.issue.state?.type && r.issue.state.type !== 'completed' && r.issue.state.type !== 'canceled')
+    .map((r) => ({ identifier: r.issue.identifier, stateType: r.issue.state.type }));
   return {
     id: n.id,
     identifier: n.identifier,
@@ -225,6 +229,7 @@ export function normalizeIssue(n) {
     assignee: user(n.assignee),
     creator: user(n.creator),
     state: n.state,
+    blockedBy,
     cycle: n.cycle || null,
     comments: (n.comments?.nodes || []).map((c) => ({ body: c.body, createdAt: c.createdAt, author: c.user?.displayName || c.user?.name || 'unknown' })),
   };

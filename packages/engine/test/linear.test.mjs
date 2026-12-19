@@ -34,7 +34,25 @@ test('normalizes a Linear issue into the shared shape', () => {
   assert.equal(issue.branchName, 'jml/dev-12-crash-on-zoom');
   assert.equal(issue.assignee.login, null);
   assert.deepEqual(issue.comments, [{ body: 'hi', createdAt: '2026-09-02T00:00:00Z', author: 'alex' }]);
+  assert.deepEqual(issue.blockedBy, []);
   assert.equal(normalizeIssue({ ...node, branchName: null }).branchName, 'dev-12-crash-on-zoom');
+});
+
+test('blocked-by relations keep only open blockers', () => {
+  const issue = normalizeIssue({ ...node, inverseRelations: { nodes: [
+    { type: 'blocks', issue: { identifier: 'DEV-9', state: { type: 'started' } } },
+    { type: 'blocks', issue: { identifier: 'DEV-10', state: { type: 'completed' } } },
+    { type: 'blocks', issue: { identifier: 'DEV-11', state: { type: 'canceled' } } },
+    { type: 'blocks', issue: { identifier: 'DEV-12', state: { type: 'unstarted' } } },
+    { type: 'related', issue: { identifier: 'DEV-13', state: { type: 'started' } } },
+    { type: 'blocks', issue: null },
+  ] } });
+  checkIssue(issue);
+  assert.deepEqual(issue.blockedBy, [
+    { identifier: 'DEV-9', stateType: 'started' },
+    { identifier: 'DEV-12', stateType: 'unstarted' },
+  ]);
+  assert.deepEqual(normalizeIssue({ ...node, inverseRelations: null }).blockedBy, []);
 });
 
 test('a personal API key goes raw in the header; an OAuth token as Bearer', () => {
@@ -109,6 +127,7 @@ test('the newest comments are fetched, because the claim marker is the newest co
   const fetchImpl = fakeFetch(() => ({ json: { data: { issue: node } } }));
   await new LinearTracker('lin_api_x', { fetchImpl }).issueByKey('DEV-12');
   assert.match(fetchImpl.calls[0].json.query, /comments\(last: 25\)/);
+  assert.match(fetchImpl.calls[0].json.query, /inverseRelations \{ nodes \{ type issue \{ identifier state \{ type \} \} \} \}/);
 });
 
 test('assign takes the user me() returned', async () => {

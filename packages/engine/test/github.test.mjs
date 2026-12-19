@@ -47,6 +47,7 @@ test('normalizes a GitHub issue into the shared shape', () => {
   assert.equal(issue.assignee.displayName, 'jmwind');
   assert.equal(issue.creator.name, 'alex');
   assert.deepEqual(issue.state, { id: 'open', name: 'open', type: 'unstarted' });
+  assert.deepEqual(issue.blockedBy, []);
   assert.deepEqual(issue.comments, [{ body: 'me too', createdAt: '2026-09-02T00:00:00Z', author: 'alex' }]);
   assert.equal(t.normalize({ ...node, state: 'CLOSED', assignees: { nodes: [] }, milestone: null, labels: { nodes: [] } }).state.type, 'completed');
 });

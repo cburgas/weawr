@@ -12,7 +12,7 @@ import { TeamEngine, SqliteStore, createApplication, teamPaths, loadConfig, stor
 import { LATEST_REVISION } from '@weawr/recipes';
 
 const PROMPTS = fileURLToPath(new URL('../../../packages/recipes/prompts', import.meta.url));
-const ISSUE = (over = {}) => ({ id: 'i7', identifier: 'GH-7', ref: 'GH-7', title: 'Fix the thing', description: '', url: 'https://example.test/7', labels: ['ai'], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open', type: 'started' }, ...over });
+const ISSUE = (over = {}) => ({ id: 'i7', identifier: 'GH-7', ref: 'GH-7', title: 'Fix the thing', description: '', url: 'https://example.test/7', labels: ['ai'], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open', type: 'started' }, blockedBy: [], ...over });
 
 function repo(config, files = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'weawr-recipe-')));

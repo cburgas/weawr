@@ -12,6 +12,7 @@
 // the "team". state is open (type unstarted) or closed (type completed). setState("closed") closes,
 // setState("open") reopens, and any other name is applied as a label (created if missing), so
 // `"onPickup": { "state": "in progress" }` labels the issue rather than failing.
+// Blocked-by dependencies are not fetched, so every normalized issue carries blockedBy: [].
 //
 // Auth: GITHUB_TOKEN / GH_TOKEN, a saved credential, or `gh auth token`. Browser sign-in without
 // `gh` needs an OAuth app with device flow enabled (Settings → Developer settings → OAuth Apps);
@@ -265,6 +266,7 @@ export class GitHubTracker {
       assignee: pickAssignee(assignees, this.viewer?.login),
       creator: user(n.author),
       state: n.state === 'CLOSED' ? { id: 'closed', name: 'closed', type: 'completed' } : { id: 'open', name: 'open', type: 'unstarted' },
+      blockedBy: [],
       cycle: null,
       comments: (n.comments?.nodes || []).map((c) => ({ body: c.body, createdAt: c.createdAt, author: c.author?.login || 'unknown' })),
     };

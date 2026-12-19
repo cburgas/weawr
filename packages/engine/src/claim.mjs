@@ -107,6 +107,17 @@ export function alreadyTaken(issue, rule, viewer) {
 }
 
 /**
+ * Returns a reason string if another issue still blocks this one, else null.
+ *
+ * Blockers in a completed or canceled state no longer block; every poll re-reads the issue, so a
+ * closed blocker makes the issue pickable again without any state reset.
+ */
+export function blockedByOpen(issue) {
+  const open = (issue?.blockedBy || []).filter((b) => b && b.stateType !== 'completed' && b.stateType !== 'canceled');
+  return open.length ? `waiting on open blocker ${open.map((b) => b.identifier).join(', ')}` : null;
+}
+
+/**
  * Which roles a project runs. `roles: ["impl", "review"]` in config.json switches on exactly those;
  * a rule whose role is not listed is disabled the same way `"enabled": false` disables one, so
  * turning a role off is one line and does not mean deleting the rules that use it. A rule with no
@@ -248,6 +259,7 @@ export function nextPass(run, rule, issue) {
 export function pickCandidates({ issues, rules, viewer, matches, runFor, onSkip = () => {} }) {
   const out = [];
   for (const issue of issues) {
+    const blocked = blockedByOpen(issue);
     const settled = new Set();
     for (const rule of rules) {
       if (rule.enabled === false) continue;
@@ -261,8 +273,8 @@ export function pickCandidates({ issues, rules, viewer, matches, runFor, onSkip 
       // A turn we already hold the claim for skips the claim guards — the label and the pickup
       // comment on that issue are ours, and re-reading them would refuse the turn we just granted.
       // It does *not* skip the person guard: someone taking the issue over between turns ends the
-      // role's involvement, claim or no claim.
-      const why = again?.holdsClaim ? heldByAPerson(issue, rule, viewer) : alreadyTaken(issue, rule, viewer);
+      // role's involvement, claim or no claim. An open blocker stops both new and repeated turns.
+      const why = blocked || (again?.holdsClaim ? heldByAPerson(issue, rule, viewer) : alreadyTaken(issue, rule, viewer));
       if (why) { onSkip(key, rule, why); continue; }
       out.push({ issue, rule, key, pass: again?.pass || 1, holdsClaim: Boolean(again?.holdsClaim) });
     }

@@ -66,10 +66,12 @@
 //   state       { id, name, type } with type one of triage backlog unstarted started completed canceled
 //   cycle       { number, isActive } | null
 //   comments    [{ body, createdAt, author }]  newest 25 is plenty; the pickup comment guard reads them
+//   blockedBy   [{ identifier, stateType }]  issues blocking this one; stateType is one of the STATE_TYPES above.
+//               Empty when none. Pickup skips any issue with a blocker whose stateType is not completed or canceled.
 
 const USER_KEYS = ['id', 'name', 'displayName', 'email'];
 const ISSUE_KEYS = ['id', 'identifier', 'ref', 'title', 'description', 'url', 'priority', 'priorityLabel', 'estimate',
-  'createdAt', 'updatedAt', 'branchName', 'labels', 'project', 'team', 'assignees', 'assignee', 'creator', 'state', 'cycle', 'comments'];
+  'createdAt', 'updatedAt', 'branchName', 'labels', 'project', 'team', 'assignees', 'assignee', 'creator', 'state', 'cycle', 'comments', 'blockedBy'];
 const STATE_TYPES = new Set(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled']);
 
 /** Throws with a precise message if `issue` is not a valid normalized Issue. Used by the tracker contract test. */
@@ -84,6 +86,12 @@ export function checkIssue(issue) {
   for (const k of ['createdAt', 'updatedAt']) if (!Number.isFinite(Date.parse(issue[k]))) fail(`${k} is not a date`);
   if (!Array.isArray(issue.labels) || issue.labels.some((l) => typeof l !== 'string')) fail('labels must be strings');
   if (!issue.state || !STATE_TYPES.has(issue.state.type)) fail(`state.type must be one of ${[...STATE_TYPES].join(' ')}`);
+  if (!Array.isArray(issue.blockedBy)) fail('blockedBy must be an array of { identifier, stateType }');
+  for (const b of issue.blockedBy) {
+    if (!b || typeof b !== 'object') fail('a blockedBy entry must be an object with identifier and stateType');
+    if (typeof b.identifier !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(b.identifier)) fail(`a blockedBy entry has an unsafe identifier "${b.identifier}"`);
+    if (!STATE_TYPES.has(b.stateType)) fail(`a blockedBy stateType must be one of ${[...STATE_TYPES].join(' ')}`);
+  }
   for (const k of ['assignee', 'creator']) if (issue[k]) for (const u of USER_KEYS) if (!(u in issue[k])) fail(`${k} is missing "${u}"`);
   if (!Array.isArray(issue.assignees)) fail('assignees must be an array (the "leave other people\'s issues alone" guard reads it)');
   for (const a of issue.assignees) for (const u of USER_KEYS) if (!(u in a)) fail(`an entry in assignees is missing "${u}"`);
