@@ -63,7 +63,7 @@ same name in `.weawr/prompts/`:
 
 | `prompt` | for | says |
 |---|---|---|
-| `prompts/default.md` | the implementer (the default) | work the issue end to end, open a PR, write `result.json` |
+| `prompts/default.md` | the implementer (the default) | work the issue end to end, open a PR (with at most one small project-knowledge commit), write `result.json` |
 | `prompts/review-lead.md` | a tech-lead review | accuracy, structure, maintainability, performance; ends in `OK TO MERGE TO MAIN` or not |
 | `prompts/review-usability.md` | a usability and docs review | walk the getting-started path a newcomer walks; ends in `USABILITY: OK` or the findings |
 | `prompts/review-security.md` | a security assessment | attacker-controlled input → effect, one pass, one verdict |
@@ -269,6 +269,16 @@ allowed it. A verdict without a commit, including every revision-1 prose verdict
 nothing; an approval of one head never merges another. `weawr recipe show` says which revision a
 team runs; `weawr recipe upgrade --dry-run` shows the difference and `weawr recipe upgrade`
 moves new tasks to it.
+
+## Project knowledge (recipe revision 4)
+
+Revision 4 adds one optional knowledge commit to the implementer brief. If the work teaches a
+durable project fact, the PR may carry at most one small concept doc edit or one new date-named
+decision record as its own commit, separate from the code commits so review can accept one and
+reject the other. Existing decision records are never edited; a reversal adds a new file that
+names the record it replaces. Files stay small and one concept per file so parallel PRs touching
+different concepts merge cleanly. Persona-level lessons still use the existing Memory candidate
+path.
 
 The implementer does not have to watch for those verdicts. Its session is idle once its result is
 in, and a reviewer's approval is a comment, so the coordinator does the watching: when a reviewing
