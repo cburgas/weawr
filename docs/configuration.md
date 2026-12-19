@@ -187,7 +187,12 @@ a repo.
 
 `prompt` names a template: a file in `.weawr/prompts/` (yours), else one of the bundled briefs
 (`prompts/default.md`, `prompts/review-lead.md`, …) at the recipe revision the team is pinned
-to (`weawr recipe show`). Every template is checked when the config loads: a placeholder weawr
+to (`weawr recipe show`). Bundled briefs are versioned as recipe revisions: new teams pin the
+latest, and existing teams keep theirs until `weawr recipe upgrade` shows the diff and moves new
+tasks. Revision 4 adds one optional project-knowledge commit to the implementer brief: at most one
+small concept doc edit or one new date-named decision record, separate from code commits. Existing
+decision records are never edited; a reversal adds a new file naming the record it replaces.
+Every template is checked when the config loads: a placeholder weawr
 does not fill (`{{titel}}`) or a missing `{{resultPath}}` is an error naming the file, so a typo
 is found now rather than as a hole in a brief at 3am. A template of your own may say which
 template protocol it was written for — `<!-- weawr-template: protocol=1 -->` on a line of its own;

@@ -40,6 +40,13 @@ export const RECIPE_REVISIONS: readonly RecipeRevision[] = [
       'the implementer checks `gh pr list --head "$(git branch --show-current)" --state open` before `gh pr create`; an existing PR is reused instead of opening a duplicate on a retried turn',
     ],
   },
+  {
+    revision: 4, resultSchema: 1, templates: ['default.md', 'review-lead.md', 'review-security.md', 'review-usability.md', 'smoke.md'],
+    summary: 'revision 3 plus an optional project-knowledge commit: at most one small concept doc edit or one new date-named decision record, kept separate from code commits',
+    changes: [
+      'if the work teaches a durable project fact, the implementer includes at most one small documentation change as its own commit in the PR: either a small edit to one existing concept doc or one new date-named decision record (using {{date}} in its filename); existing decision records are never edited and a reversal adds a new file naming the record it replaces; knowledge files stay small and one concept per file so parallel PRs touching different concepts merge cleanly; the knowledge commit stays separate from code commits so a reviewer can accept one and reject the other; persona-level lessons still use the existing Memory candidate path',
+    ],
+  },
 ];
 
 export const LATEST_REVISION = RECIPE_REVISIONS[RECIPE_REVISIONS.length - 1].revision;

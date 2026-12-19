@@ -18,7 +18,7 @@ test('every shipped revision has every template it lists, and each template chec
       assert.ok(check.ok, `revision ${r.revision} ${name}: ${check.problems.join('; ')}`);
     }
   }
-  assert.equal(LATEST_REVISION, 3); assert.ok(revision(3));
+  assert.equal(LATEST_REVISION, 4); assert.ok(revision(3)); assert.ok(revision(4));
 });
 
 // ---- revision 1: the pinned policy of the original briefs
@@ -60,6 +60,17 @@ test('revision 3: checks for an existing PR before creating one', () => {
   const brief = read(3, 'default.md');
   assert.match(brief, /gh pr list --head "\$\(git branch --show-current\)" --state open/);
   assert.match(brief, /reuse its URL instead of opening another/);
+});
+
+test('revision 4: permits at most one small project-knowledge commit, separate from code commits', () => {
+  const brief = read(4, 'default.md');
+  assert.match(brief, /If the work teaches a durable project fact, include at most one small\s+documentation change as its own commit in this PR/);
+  assert.match(brief, /either a small edit to one existing\s+concept doc, or one new date-named decision record using `\{\{date\}\}` in the filename/);
+  assert.match(brief, /Existing decision records are never edited; a reversal adds a new file that names the\s+record it replaces/);
+  assert.match(brief, /Keep files small and one concept per file so parallel PRs touching\s+different concepts merge cleanly/);
+  assert.match(brief, /Keep the knowledge commit separate from code commits so a\s+reviewer can accept one and reject the other/);
+  assert.match(brief, /Skip this when nothing durable was learned/);
+  assert.match(brief, /persona-level lessons still use the existing Memory candidate path/);
 });
 
 test('in every revision, briefs that a role can run leave room for how to nudge, and reviewers do not carry the keep-mergeable duty', () => {
