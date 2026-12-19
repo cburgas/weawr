@@ -20,6 +20,7 @@ const issue = {
   cycle: { number: 7, isActive: true },
   createdAt: '2026-09-03T12:00:00Z', // 2d old
   updatedAt: '2026-09-05T11:00:00Z', // 1h ago
+  blockedBy: [],
 };
 const mine = { ...issue, identifier: 'DEV-124', assignee: { id: 'u-me', email: 'jml@seapeopleapp.com', displayName: 'jml' }, state: { name: 'In Progress', type: 'started' }, priority: 0, labels: ['Feature'], cycle: null };
 

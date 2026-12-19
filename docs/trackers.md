@@ -9,7 +9,9 @@ comments) is the same for all of them.
 
 **Linear** (`"tracker": "linear"`, the default). Issues are known by their key (`DEV-123`), the
 branch is Linear's own branch name, `state` is the team workflow, comments and state changes go to
-the issue. The claim label must exist in Linear.
+the issue. The claim label must exist in Linear. Blocked-by relations are read from
+`inverseRelations`: a relation of type `blocks` whose issue has a state type other than `completed`
+or `canceled` appears in the normalized issue's `blockedBy` list.
 
 **GitHub Issues** (`"tracker": "github"`). The repository is the `origin` remote of the repo you run
 in; name it explicitly with `{ "type": "github", "repo": "owner/name" }`. Issues are known as `GH-7`
@@ -24,6 +26,7 @@ the default branch is `7-fix-the-thing`. Mapping:
   (`priority: high` works too). The most urgent label on the issue wins. With no such label the
   priority is "none", so a `priority<=2` rule matches nothing in a repository that does not use them.
 - `estimate` and `cycle` are always empty, so any rule using them matches nothing.
+- `blockedBy` is always empty: GitHub issue dependencies are not fetched in this change.
 - `assignee` and `creator` match `@login`. An issue assigned to several people is left alone unless
   every assignee is you.
 - The claim label is created if missing. Pull requests are never treated as issues.
@@ -33,6 +36,15 @@ a machine setting rather than a config key: `config.json` is committed, and this
 your token is sent, so a repository you clone may *name* the host it expects but not introduce one.
 For the same reason a repository's `.env` cannot set any `WEAWR_*` variable, and `prompt` and
 `instructionsFile` must point inside `.weawr/`.
+
+## Blocked-by dependencies
+
+Every normalized issue carries `blockedBy: [{ identifier, stateType }]`, an empty array when there
+are none. `stateType` is one of `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled`.
+Pickup skips an issue while any entry's `stateType` is neither `completed` nor `canceled`, reports
+`waiting on open blocker <KEY...>` through the skip warning, and tries again on a later poll; closing
+the blocker needs no manual state change. Linear fills the list from `inverseRelations`; GitHub
+returns `[]` because issue dependencies are not fetched.
 
 **Adding a tracker** is one file. Write `src/trackers/<name>.mjs` against the contract documented
 at the top of [`src/tracker.mjs`](../src/tracker.mjs) — a class with `me`, `openIssues`,

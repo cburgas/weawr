@@ -42,7 +42,7 @@ agent's live herdr state.
 
 ## How it avoids double work
 
-Three independent guards, checked before every pickup:
+Four independent guards, checked before every pickup:
 
 1. **Claim label on the issue** (`claimLabel`, default `herdr`). Added the moment an issue is
    picked up, re-checked with a fresh fetch right before claiming. Survives restarts, a deleted
@@ -56,6 +56,11 @@ Three independent guards, checked before every pickup:
    you holds the issue, it is theirs. On a tracker with several assignees per issue, one other
    person is enough: an issue shared between you and a colleague is still theirs. `onPickup.assignToMe` makes the agent's issues yours, so the
    rule of thumb is: unassigned or assigned to you means available.
+4. **Open blocked-by relations.** An issue with a blocker whose state type is not `completed` or
+   `canceled` is skipped, with `waiting on open blocker <KEY...>` in the skip line (once per issue).
+   The fresh fetch right before claiming re-checks this, so a blocker added after the poll still
+   stops the claim. When the blocker closes, the next poll picks the issue up with no manual action.
+   Linear reads this from `inverseRelations`; GitHub issues carry no dependencies here.
 
 Plus the local `state.json`, which is what stops the same watcher re-picking during a run, and
 whatever your rule says (`not state:started` excludes anything already In Progress).

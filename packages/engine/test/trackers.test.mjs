@@ -53,12 +53,16 @@ test('checkIssue rejects the mistakes a new tracker is likely to make', () => {
   const good = {
     id: '1', identifier: 'X-1', ref: 'X-1', title: 't', description: '', url: 'u', priority: 0, priorityLabel: null, estimate: null,
     createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z', branchName: null, labels: [], project: null, team: null,
-    assignees: [], assignee: null, creator: null, state: { id: 's', name: 'Open', type: 'unstarted' }, cycle: null, comments: [],
+    assignees: [], assignee: null, creator: null, state: { id: 's', name: 'Open', type: 'unstarted' }, cycle: null, comments: [], blockedBy: [],
   };
   assert.equal(checkIssue(good), good);
   assert.throws(() => checkIssue({ ...good, identifier: '#7' }), /not safe for files and branches/);
   assert.throws(() => checkIssue({ ...good, priority: 'high' }), /priority must be 0..4/);
   assert.throws(() => checkIssue({ ...good, state: { name: 'Open', type: 'open' } }), /state.type must be one of/);
+  assert.doesNotThrow(() => checkIssue({ ...good, blockedBy: [{ identifier: 'X-2', stateType: 'started' }] }));
+  assert.throws(() => checkIssue({ ...good, blockedBy: null }), /blockedBy must be an array/);
+  assert.throws(() => checkIssue({ ...good, blockedBy: [{ identifier: '#2', stateType: 'started' }] }), /blockedBy entry has an unsafe identifier/);
+  assert.throws(() => checkIssue({ ...good, blockedBy: [{ identifier: 'X-2', stateType: 'open' }] }), /blockedBy stateType must be one of/);
   assert.throws(() => checkIssue({ ...good, assignee: { login: 'x' } }), /assignee is missing "id"/);
   assert.throws(() => checkIssue({ ...good, id: '' }), /id is empty/);
   const me = { id: 'u', login: 'u', name: 'u', displayName: 'u', email: null };
@@ -68,6 +72,8 @@ test('checkIssue rejects the mistakes a new tracker is likely to make', () => {
   assert.throws(() => checkIssue({ ...good, comments: [{ body: 'b', author: 'a' }] }), /no createdAt/);
   const { comments, ...missing } = good;
   assert.throws(() => checkIssue(missing), /missing "comments"/);
+  const { blockedBy, ...withoutBlockedBy } = good;
+  assert.throws(() => checkIssue(withoutBlockedBy), /missing "blockedBy"/);
 });
 
 test('userDisplay prefers an email, then a login, then a name', () => {

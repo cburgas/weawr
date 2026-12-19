@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ROLE_RE, ROLE_SEPARATOR,
-  alreadyTaken, applyRoles, checkBasedOn, checkRoleBranches, claimLabelFor, issueKeyOf,
+  alreadyTaken, applyRoles, blockedByOpen, checkBasedOn, checkRoleBranches, claimLabelFor, issueKeyOf,
   heldByAPerson, nextPass, normalizePasses, normalizeRole, passLimit, pickCandidates, pickupMarker,
   LEGACY_CLAIM_MARKER,
   runKeyFor, workspaceLabel,
 } from '../dist/claim.mjs';
 
-const issue = (over = {}) => ({ identifier: 'GH-7', labels: [], comments: [], assignees: [], assignee: null, ...over });
+const issue = (over = {}) => ({ identifier: 'GH-7', labels: [], comments: [], assignees: [], assignee: null, blockedBy: [], ...over });
 const rule = (over = {}) => ({ name: 'r', claimLabel: 'herdr', role: null, skipIfAssignedToOthers: true, ...over });
 /** What the watcher would post on pickup for this rule. */
 const pickupComment = (role) => ({ body: `🧵 ${pickupMarker(role)} on \`mbp\` · herdr workspace \`w3\` · rule \`r\``, author: 'me', createdAt: '2026-01-01T00:00:00Z' });
@@ -199,6 +199,49 @@ test('a guard that fires is reported against the run key it stopped, not the iss
   assert.equal(skipped.length, 1);
   assert.equal(skipped[0][0], 'GH-7@impl');
   assert.match(skipped[0][2], /herdr:impl/);
+});
+
+test('blockedByOpen reports open blockers and ignores completed and canceled ones', () => {
+  assert.equal(blockedByOpen(issue()), null);
+  assert.equal(blockedByOpen(issue({ blockedBy: [{ identifier: 'GH-1', stateType: 'completed' }, { identifier: 'GH-2', stateType: 'canceled' }] })), null);
+  assert.equal(
+    blockedByOpen(issue({ blockedBy: [
+      { identifier: 'GH-1', stateType: 'started' },
+      { identifier: 'GH-2', stateType: 'completed' },
+      { identifier: 'GH-3', stateType: 'backlog' },
+    ] })),
+    'waiting on open blocker GH-1, GH-3',
+  );
+});
+
+test('pickup skips an issue with an open blocker and logs waiting; closing it makes the issue pickable', () => {
+  const rules = [rule({ name: 'impl', role: 'impl' })];
+  const skipped = [];
+  const blocked = issue({ blockedBy: [{ identifier: 'GH-1', stateType: 'started' }] });
+  const got = pick([blocked], rules, { onSkip: (key, r, why) => skipped.push([key, r.name, why]) });
+  assert.deepEqual(got, []);
+  assert.deepEqual(skipped, [['GH-7@impl', 'impl', 'waiting on open blocker GH-1']]);
+  // An unblocked sibling is still picked while the blocked one waits.
+  assert.deepEqual(pick([issue({ identifier: 'GH-8' }), blocked], rules).map((c) => c.key), ['GH-8@impl']);
+  // Once the blocker closes, the next poll picks it up with no state to reset.
+  const closed = issue({ blockedBy: [{ identifier: 'GH-1', stateType: 'completed' }] });
+  assert.deepEqual(pick([closed], rules).map((c) => c.key), ['GH-7@impl']);
+});
+
+test('a blocked issue gets no later turn, even when the role holds the claim', () => {
+  const rules = [rule({ name: 'rev', role: 'review', passes: 2 })];
+  const held = issue({
+    labels: ['herdr:review'], comments: [pickupComment('review')], updatedAt: '2026-01-02T00:00:00Z',
+    blockedBy: [{ identifier: 'GH-1', stateType: 'started' }],
+  });
+  const skipped = [];
+  const got = pickCandidates({
+    issues: [held], rules, viewer: { id: 'u1' }, matches: () => true,
+    runFor: () => ({ status: 'done', pass: 1, claimed: 'herdr:review', finishedAt: '2026-01-01T00:00:00Z' }),
+    onSkip: (k, r, why) => skipped.push([k, why]),
+  });
+  assert.deepEqual(got, []);
+  assert.deepEqual(skipped, [['GH-7@review', 'waiting on open blocker GH-1']]);
 });
 
 // ---------------------------------------------------------------- the sidebar

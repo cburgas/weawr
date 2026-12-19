@@ -23,7 +23,7 @@ import * as _github from './adapters/trackers/github.mjs';
 // The adapters are still JavaScript. Their inferred types (a `= null` default infers `null`) are
 // worse than none, so they are used untyped here until each is converted.
 const { userDisplay, slugify } = _tracker as Record<string, any>;
-const { alreadyTaken, claimLabelFor, heldByAPerson, issueKeyOf, passLimit, pickCandidates, pickupMarker, runKeyFor, workspaceLabel } = _claim as Record<string, any>;
+const { alreadyTaken, blockedByOpen, claimLabelFor, heldByAPerson, issueKeyOf, passLimit, pickCandidates, pickupMarker, runKeyFor, workspaceLabel } = _claim as Record<string, any>;
 const { resolveCredential } = _auth as Record<string, any>;
 const { agentPlacement, isBlocked, isNameTaken, isStalled, workspaceOwner } = _herdr as Record<string, any>;
 const { desiredBranch, reconcileBranch } = _branch as Record<string, any>;
@@ -604,7 +604,7 @@ export class TeamEngine {
         // not be refused by its own label and its own pickup comment, but a person who took the
         // issue over since the last turn still ends it.
         const fresh = await this.tracker.issueByKey(issue.identifier);
-        const why = fresh && (holdsClaim ? heldByAPerson(fresh, rule, await this.tracker.me()) : alreadyTaken(fresh, rule, await this.tracker.me()));
+        const why = fresh && (blockedByOpen(fresh) || (holdsClaim ? heldByAPerson(fresh, rule, await this.tracker.me()) : alreadyTaken(fresh, rule, await this.tracker.me())));
         if (why) throw new Error(`skipped, ${why}`);
         await this.tracker.addLabel(issue.id, claimLabel);
       } catch (e: any) {

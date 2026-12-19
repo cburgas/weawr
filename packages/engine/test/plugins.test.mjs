@@ -102,7 +102,7 @@ test('a role preset from a plugin becomes a rule with the plugin\'s brief and de
   const { SqliteStore, storePath } = await import('../dist/store/sqlite.js');
   const store = SqliteStore.open(storePath(paths.stateDir));
   const e = new TeamEngine({ cfg, tracker: null, herdr, paths, promptsRoot: PROMPTS, store, ids: { hostId: 'h', teamId: 'f' }, log: () => {} });
-  const issue = { id: 'i1', identifier: 'GH-1', ref: 'GH-1', title: 'T', description: '', url: 'u', labels: [], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open' } };
+  const issue = { id: 'i1', identifier: 'GH-1', ref: 'GH-1', title: 'T', description: '', url: 'u', labels: [], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open' }, blockedBy: [] };
   await e.pickUp(issue, rule);
   const brief = fs.readFileSync(e.state.runs['GH-1@docs'].briefPath, 'utf8');
   assert.match(brief, /# Docs review of Linear issue GH-1: T/);

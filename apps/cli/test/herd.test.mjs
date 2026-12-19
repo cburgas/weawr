@@ -33,7 +33,7 @@ const THREE_ROLES = {
 };
 const REPO = makeRepo(THREE_ROLES);
 const STATE = path.join(REPO, '.weawr', 'state', 'state.json');
-const ISSUE = { id: 'i1', identifier: 'GH-7', ref: 'GH-7', title: 'Fix the thing', description: '', url: 'https://example.test/7', labels: ['ai'], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open' } };
+const ISSUE = { id: 'i1', identifier: 'GH-7', ref: 'GH-7', title: 'Fix the thing', description: '', url: 'https://example.test/7', labels: ['ai'], comments: [], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', project: null, team: null, assignee: null, assignees: [], state: { name: 'open' }, blockedBy: [] };
 
 /**
  * A herdr with every agent already up in `repo`, whose `agent wait` never returns: a nudged turn is
