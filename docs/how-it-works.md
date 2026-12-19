@@ -177,20 +177,22 @@ blocked agent gets. `"onMerged": null` switches the PR watch off altogether, and
 
 ### When required checks fail
 
-The same open-PR read also asks GitHub for the pull request head's check runs and combined commit
-status. weawr cannot read which checks a branch actually requires without repository admin
-access, so every completed check on the head counts as required: a check run whose conclusion is
-`failure`, `timed_out`, `cancelled`, `action_required`, `startup_failure`, or `stale`, or a
-combined status in state `failure` or `error`, is a failed check. `success`, `neutral`, `skipped`,
-and still-running checks do not count.
+The same open-PR read also asks GitHub for the pull request head's check runs, check suites, and
+combined commit status. weawr cannot read which checks a branch actually requires without
+repository admin access, so every completed check on the head counts as required: a check run
+whose conclusion is `failure`, `timed_out`, `cancelled`, `action_required`, or `stale`, a check
+suite whose conclusion is `startup_failure` (a suite conclusion, not a check-run conclusion), or a
+combined status in state `failure` or `error`, is a failed check. `success`, `neutral`, and
+`skipped` check runs are ignored.
 
 When the head has a failure, the implementer's session is sent one message per failing head
-naming the checks and a short detail from the check output or status description. The message
-asks it to fix the failures, re-run the checks, push to the same branch, and say on the PR what
-fixed it, without rewriting `result.json`. The same failing head is not nudged again; a new head
-that still fails is a fresh nudge; a head with no failures clears the remembered marker. If the
-check read fails or GitHub has no answer yet, the watcher treats the checks as unknown and keeps
-whatever marker it had.
+naming the checks and a short detail from the check output or status description, even if another
+check is still pending. The message asks it to fix the failures, re-run the checks, push to the
+same branch, and say on the PR what fixed it, without rewriting `result.json`. The same failing
+head is not nudged again; a new head that still fails is a fresh nudge; a head that is complete
+and clean clears the remembered marker. Still-running checks, pending statuses, truncated check
+lists, or a failed or malformed check read are unknown, not clean, so the watcher keeps whatever
+marker it had.
 
 If the session is gone, you get the same `onBlocked` comment and notification a blocked agent
 gets, naming the failing checks, once per failing head. `"onMerged": null` switches this watch off

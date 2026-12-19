@@ -55,9 +55,11 @@ export function conflictsOf(pr) {
 }
 
 // Every check on the head is treated as required: branch protection's required-check APIs need
-// repository admin, which the watcher does not have. A completed check with one of these
-// conclusions fails the head; success, neutral and skipped do not.
-const FAILED_CHECK_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
+// repository admin, which the watcher does not have. A completed check run with one of these
+// conclusions fails the head; success, neutral and skipped do not. A check suite's
+// startup_failure is a suite conclusion, not a check-run conclusion, so completed suites are read
+// separately.
+const FAILED_CHECK_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'stale']);
 const CHECK_DETAIL_MAX = 200;
 
 /** Trim and collapse a check's output, then cap it at about 200 characters. */
@@ -72,12 +74,21 @@ function shortCheckDetail(parts, fallback) {
   return fb.length > CHECK_DETAIL_MAX ? `${fb.slice(0, CHECK_DETAIL_MAX - 3).trimEnd()}...` : fb;
 }
 
-/** Normalize failing check runs and failing combined statuses into { name, detail } entries. */
-function failedChecksOf(checkRuns, combined) {
+/**
+ * Normalize failing check runs, check suites and combined statuses into { name, detail } entries.
+ * Returns null for malformed payloads or when anything is still running or truncated and there is
+ * no failure to report; [] means every check is complete and clean.
+ */
+function failedChecksOf(checkRuns, checkSuites, combined) {
+  if (!Array.isArray(checkRuns.check_runs) || !Array.isArray(checkSuites.check_suites)) return null;
+  if (combined.statuses !== undefined && !Array.isArray(combined.statuses)) return null;
+  if (typeof combined.state !== 'string' && !Array.isArray(combined.statuses)) return null;
   const failed = [];
+  let unfinished = false;
+  if (typeof checkRuns.total_count === 'number' && checkRuns.total_count > checkRuns.check_runs.length) unfinished = true;
   for (const run of checkRuns.check_runs) {
-    if (!run || typeof run !== 'object') continue;
-    if (run.status && run.status !== 'completed') continue;
+    if (!run || typeof run !== 'object' || Array.isArray(run)) return null;
+    if (run.status !== 'completed') { unfinished = true; continue; }
     const conclusion = String(run.conclusion || '').toLowerCase();
     if (!FAILED_CHECK_CONCLUSIONS.has(conclusion)) continue;
     failed.push({
@@ -85,11 +96,24 @@ function failedChecksOf(checkRuns, combined) {
       detail: shortCheckDetail([run.output?.title, run.output?.summary, run.output?.text], conclusion),
     });
   }
+  if (typeof checkSuites.total_count === 'number' && checkSuites.total_count > checkSuites.check_suites.length) unfinished = true;
+  for (const suite of checkSuites.check_suites) {
+    if (!suite || typeof suite !== 'object' || Array.isArray(suite)) return null;
+    if (suite.status !== 'completed') { unfinished = true; continue; }
+    const conclusion = String(suite.conclusion || '').toLowerCase();
+    if (conclusion !== 'startup_failure') continue;
+    const appSlug = typeof suite.app?.slug === 'string' && suite.app.slug.trim() ? suite.app.slug.trim() : null;
+    failed.push({
+      name: appSlug || `check suite ${suite.id ?? 'unknown'}`,
+      detail: shortCheckDetail([`${conclusion} (${suite.status})`], conclusion),
+    });
+  }
   const statuses = Array.isArray(combined.statuses) ? combined.statuses : [];
   let statusEntries = false;
   for (const s of statuses) {
-    if (!s || typeof s !== 'object') continue;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
     const state = String(s.state || '').toLowerCase();
+    if (state === 'pending') { unfinished = true; continue; }
     if (state !== 'failure' && state !== 'error') continue;
     statusEntries = true;
     failed.push({
@@ -98,13 +122,15 @@ function failedChecksOf(checkRuns, combined) {
     });
   }
   const topState = String(combined.state || '').toLowerCase();
+  if (topState === 'pending') unfinished = true;
   if (!statusEntries && (topState === 'failure' || topState === 'error')) {
     failed.push({
       name: 'status',
       detail: shortCheckDetail([combined.description, combined.target_url], topState),
     });
   }
-  return failed;
+  if (failed.length > 0) return failed;
+  return unfinished ? null : [];
 }
 
 /** A check endpoint read that never throws and never turns a failure into "clean". */
@@ -127,8 +153,9 @@ async function checkJson(url, headers, fetchImpl) {
  * conflicts, failedChecks }.
  * Throws when the URL is not a PR on the trusted host, or when GitHub will not answer — the
  * watcher logs that once and keeps waiting, because a token that expired is not a merged PR.
- * Check reads never fail the PR read: a missing head or either failed check request leaves
- * `failedChecks` null (unknown), which the watcher never treats as clean.
+ * Check reads never fail the PR read: a missing head, any failed or malformed check request, or
+ * unfinished/truncated check data leaves `failedChecks` null (unknown), which the watcher never
+ * treats as clean.
  */
 export async function prState(url, { token = null, host = 'github.com', fetchImpl = fetch } = {}) {
   const pr = parsePrUrl(url);
@@ -148,14 +175,12 @@ export async function prState(url, { token = null, host = 'github.com', fetchImp
   let failedChecks = null;
   if (headSha) {
     const commits = `${apiBase(host)}/repos/${pr.owner}/${pr.repo}/commits/${headSha}`;
-    const [runs, status] = await Promise.all([
+    const [runs, suites, status] = await Promise.all([
       checkJson(`${commits}/check-runs?per_page=100`, headers, fetchImpl),
-      checkJson(`${commits}/status`, headers, fetchImpl),
+      checkJson(`${commits}/check-suites?per_page=100`, headers, fetchImpl),
+      checkJson(`${commits}/status?per_page=100`, headers, fetchImpl),
     ]);
-    if (runs.ok && status.ok && Array.isArray(runs.json.check_runs)
-      && (typeof status.json.state === 'string' || Array.isArray(status.json.statuses))) {
-      failedChecks = failedChecksOf(runs.json, status.json);
-    }
+    if (runs.ok && suites.ok && status.ok) failedChecks = failedChecksOf(runs.json, suites.json, status.json);
   }
   return {
     state: stateOf(json), mergedAt: json?.merged_at || null, number: pr.number, url,
